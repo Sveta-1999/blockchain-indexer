@@ -1,0 +1,13 @@
+# secrets
+.env
+
+# IDE
+.idea/
+.vscode/
+
+# build output
+/bin/
+*.exe
+*.test
+*.out
+coverage.*
