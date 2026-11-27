@@ -1,4 +1,4 @@
-.PHONY: run-fetcher build test vet
+.PHONY: run-fetcher build test vet db-up db-down db-shell
 
 run-fetcher:
 	go run ./cmd/fetcher
