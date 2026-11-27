@@ -5,29 +5,30 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"os"
 	"time"
 
+	"github.com/Sveta-1999/blockchain-indexer/internal/config"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/joho/godotenv"
 )
 
 func main() {
-	fmt.Println("fetcher starting")
+	log.Println("fetcher starting")
 
 	if err := godotenv.Load(); err != nil {
-		log.Fatal("cannot load .env: ", err)
+		log.Println("no .env file, using environment variables")
 	}
-	rpcURL := os.Getenv("RPC_URL")
-	if rpcURL == "" {
-		log.Fatal("RPC_URL is empty")
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	client, err := ethclient.DialContext(ctx, rpcURL)
+	client, err := ethclient.DialContext(ctx, cfg.RPCURL)
 	if err != nil {
 		log.Fatal("cannot connect: ", err)
 	}
@@ -43,7 +44,14 @@ func main() {
 		log.Fatal("cannot get block: ", err)
 	}
 
-	signer := types.LatestSignerForChainID(block.Transactions()[0].ChainId())
+	fmt.Printf("block %d  hash %s  txs %d\n",
+		block.NumberU64(), block.Hash().Hex(), len(block.Transactions()))
+
+	chainID, err := client.ChainID(ctx)
+	if err != nil {
+		log.Fatal("cannot get chain id: ", err)
+	}
+	signer := types.LatestSignerForChainID(chainID)
 
 	for i, tx := range block.Transactions() {
 		if i == 5 {
