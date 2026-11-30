@@ -20,3 +20,11 @@ db-down:
 
 db-shell:
 	docker exec -it indexer-postgres psql -U indexer -d indexer
+
+DB_URL=postgres://indexer:indexer@localhost:5432/indexer?sslmode=disable
+
+migrate-up:
+	migrate -path migrations -database "$(DB_URL)" up
+
+migrate-down:
+	migrate -path migrations -database "$(DB_URL)" down 1
