@@ -9,6 +9,7 @@ import (
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/config"
 	"github.com/Sveta-1999/blockchain-indexer/internal/eth"
+	"github.com/Sveta-1999/blockchain-indexer/internal/storage"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/joho/godotenv"
@@ -83,5 +84,16 @@ func main() {
 	if len(mb.Transactions) > 0 {
 		fmt.Println("first tx from:", mb.Transactions[0].From)
 	}
+
+	repo, err := storage.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer repo.Close()
+
+	if err := repo.SaveBlock(ctx, mb); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("saved block %d with %d txs", mb.Number, mb.TxCount)
 
 }
