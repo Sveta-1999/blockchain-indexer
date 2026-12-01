@@ -78,7 +78,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("block %d: %d txs, first tx from %s\n",
-		mb.Number, mb.TxCount, mb.Transactions[0].From)
+
+	fmt.Printf("block %d: %d txs\n", mb.Number, mb.TxCount)
+	if len(mb.Transactions) > 0 {
+		fmt.Println("first tx from:", mb.Transactions[0].From)
+	}
 
 }
