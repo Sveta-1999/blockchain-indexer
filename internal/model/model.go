@@ -1,0 +1,27 @@
+package model
+
+import (
+	"math/big"
+	"time"
+)
+
+// Block matches the "blocks" table.
+type Block struct {
+	Number       uint64
+	Hash         string
+	ParentHash   string
+	Timestamp    time.Time
+	TxCount      int
+	Transactions []Transaction
+}
+
+// Transaction matches the "transactions" table.
+type Transaction struct {
+	Hash        string
+	BlockNumber uint64
+	TxIndex     int
+	From        string
+	To          *string  // nil = contract creation (to_addr is NULL)
+	ValueWei    *big.Int // can be bigger than int64, like NUMERIC(78,0)
+	Gas         uint64
+}

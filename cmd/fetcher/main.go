@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/config"
+	"github.com/Sveta-1999/blockchain-indexer/internal/eth"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/joho/godotenv"
@@ -72,5 +73,12 @@ func main() {
 		fmt.Printf("tx %s\n  from:  %s\n  to:    %s\n  value: %s wei\n",
 			tx.Hash().Hex(), from.Hex(), to, tx.Value().String())
 	}
+
+	mb, err := eth.ToModelBlock(block, signer)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("block %d: %d txs, first tx from %s\n",
+		mb.Number, mb.TxCount, mb.Transactions[0].From)
 
 }
