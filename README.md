@@ -69,7 +69,7 @@ Configuration (`.env`):
 - [x] Config loading with validation
 - [x] Database schema and migrations
 - [x] Model types and block conversion
-- [ ] Save blocks and transactions in one DB transaction (idempotent)
+- [x] Save blocks and transactions in one DB transaction (idempotent)
 - [ ] Concurrent fetcher with a worker pool, checkpoints, graceful shutdown, rate limiting and retries
 - [ ] REST API: transaction by hash, latest block, wallet history with keyset pagination
 - [ ] Unit and handler tests (`go test -race`)

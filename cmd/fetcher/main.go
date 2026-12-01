@@ -27,8 +27,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := context.Background()
 
 	client, err := ethclient.DialContext(ctx, cfg.RPCURL)
 	if err != nil {
@@ -36,18 +35,11 @@ func main() {
 	}
 	defer client.Close()
 
-	num, err := client.BlockNumber(ctx)
+	repo, err := storage.New(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatal("cannot get block number: ", err)
+		log.Fatal(err)
 	}
-
-	block, err := client.BlockByNumber(ctx, new(big.Int).SetUint64(num))
-	if err != nil {
-		log.Fatal("cannot get block: ", err)
-	}
-
-	fmt.Printf("block %d  hash %s  txs %d\n",
-		block.NumberU64(), block.Hash().Hex(), len(block.Transactions()))
+	defer repo.Close()
 
 	chainID, err := client.ChainID(ctx)
 	if err != nil {
@@ -55,45 +47,50 @@ func main() {
 	}
 	signer := types.LatestSignerForChainID(chainID)
 
-	for i, tx := range block.Transactions() {
-		if i == 5 {
-			break
-		}
+	latest, err := client.BlockNumber(ctx)
+	if err != nil {
+		log.Fatal("cannot get block number: ", err)
+	}
+	from, to := latest-100, latest
 
-		from, err := types.Sender(signer, tx)
-		if err != nil {
-			log.Printf("tx %s: cannot get sender: %v", tx.Hash().Hex(), err)
-			continue
-		}
+	start := time.Now()
+	if err := indexRange(ctx, client, repo, signer, from, to); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("indexed blocks %d..%d in %s", from, to, time.Since(start))
+}
 
-		to := "contract creation"
-		if tx.To() != nil {
-			to = tx.To().Hex()
+// indexRange indexes blocks from..to (both included), one by one.
+func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
+	signer types.Signer, from, to uint64) error {
+	for n := from; n <= to; n++ {
+		if err := indexBlock(ctx, client, repo, signer, n); err != nil {
+			return fmt.Errorf("block %d: %w", n, err)
 		}
+	}
+	return nil
+}
 
-		fmt.Printf("tx %s\n  from:  %s\n  to:    %s\n  value: %s wei\n",
-			tx.Hash().Hex(), from.Hex(), to, tx.Value().String())
+// indexBlock fetches ONE block, converts it and saves it.
+func indexBlock(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
+	signer types.Signer, n uint64) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	block, err := client.BlockByNumber(ctx, new(big.Int).SetUint64(n))
+	if err != nil {
+		return fmt.Errorf("fetch: %w", err)
 	}
 
 	mb, err := eth.ToModelBlock(block, signer)
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("convert: %w", err)
 	}
-
-	fmt.Printf("block %d: %d txs\n", mb.Number, mb.TxCount)
-	if len(mb.Transactions) > 0 {
-		fmt.Println("first tx from:", mb.Transactions[0].From)
-	}
-
-	repo, err := storage.New(ctx, cfg.DatabaseURL)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer repo.Close()
 
 	if err := repo.SaveBlock(ctx, mb); err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("save: %w", err)
 	}
-	log.Printf("saved block %d with %d txs", mb.Number, mb.TxCount)
+	log.Printf("saved block %d (%d txs)", mb.Number, mb.TxCount)
 
+	return nil
 }
