@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/model"
@@ -60,6 +61,38 @@ func (r *Repository) SaveBlock(ctx context.Context, b model.Block) error {
 	// send all inserts in ONE round trip; Close() returns the first error, if any
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("insert txs of block %d: %w", b.Number, err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit block %d: %w", b.Number, err)
+	}
+	return nil
+
+}
+
+// GetCheckpoint returns the last fully indexed block. ok=false if there is no checkpoint yet.
+func (r *Repository) GetCheckpoint(ctx context.Context, name string) (block uint64, ok bool, err error) {
+	var last int64
+	err = r.pool.QueryRow(ctx,
+		`SELECT last_block FROM checkpoints WHERE name = $1`, name).Scan(&last)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil // first run: no checkpoint yet, not an error
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("get checkpoint: %w", err)
+	}
+	return uint64(last), true, nil
+}
+
+// SetCheckpoint saves the last fully indexed block.
+func (r *Repository) SetCheckpoint(ctx context.Context, name string, block uint64) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO checkpoints (name, last_block)
+		VALUES ($1, $2)
+		ON CONFLICT (name) DO UPDATE SET last_block = EXCLUDED.last_block`,
+		name, block)
+	if err != nil {
+		return fmt.Errorf("set checkpoint: %w", err)
 	}
 	return nil
 }

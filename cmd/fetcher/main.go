@@ -53,10 +53,32 @@ func main() {
 	if err != nil {
 		log.Fatal("cannot get block number: ", err)
 	}
-	from, to := latest-100, latest
+
+	const checkpointName = "fetcher"
+
+	last, ok, err := repo.GetCheckpoint(ctx, checkpointName)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	var from uint64
+	if ok {
+		from = last + 1 // continue after the checkpoint
+	} else {
+		from = latest - 100 // first run: start 100 blocks back
+	}
+	to := latest
+	if to > from+999 {
+		to = from + 999 // at most 1,000 blocks per run (Alchemy rate limit); next run continues
+	}
+	if from > to {
+		log.Println("nothing new to index")
+		return
+	}
+	log.Printf("indexing %d..%d", from, to)
 
 	start := time.Now()
-	if err := indexRange(ctx, client, repo, signer, from, to, cfg.FetchWorkers); err != nil {
+	if err := indexRange(ctx, client, repo, signer, from, to, cfg.FetchWorkers, checkpointName); err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("indexed blocks %d..%d in %s", from, to, time.Since(start))
@@ -70,7 +92,7 @@ type result struct {
 
 // indexRange fetches blocks from..to with N workers in parallel and saves them.
 func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
-	signer types.Signer, from, to uint64, workers int) error {
+	signer types.Signer, from, to uint64, workers int, checkpointName string) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -113,7 +135,10 @@ func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Rep
 		close(results)
 	}()
 
-	// 4. saver: this goroutine saves everything that arrives
+	// 4. saver: saves blocks and moves the checkpoint only over a gap-free prefix
+	next := from                  // lowest block not yet saved
+	done := make(map[uint64]bool) // saved blocks that are ahead of `next`
+
 	for r := range results {
 		if r.err != nil {
 			return fmt.Errorf("block %d: %w", r.n, r.err)
@@ -122,6 +147,19 @@ func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Rep
 			return fmt.Errorf("block %d: save: %w", r.n, err)
 		}
 		log.Printf("saved block %d (%d txs)", r.mb.Number, r.mb.TxCount)
+
+		done[r.n] = true
+		advanced := false
+		for done[next] { // move forward while the next block is already saved
+			delete(done, next)
+			next++
+			advanced = true
+		}
+		if advanced {
+			if err := repo.SetCheckpoint(ctx, checkpointName, next-1); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
