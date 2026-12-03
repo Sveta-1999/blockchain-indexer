@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/model"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -48,19 +49,17 @@ func (r *Repository) SaveBlock(ctx context.Context, b model.Block) error {
 		return fmt.Errorf("insert block %d: %w", b.Number, err)
 	}
 
+	batch := &pgx.Batch{}
 	for _, t := range b.Transactions {
-		_, err = tx.Exec(ctx, `
+		batch.Queue(`
 			INSERT INTO transactions (hash, block_number, tx_index, from_addr, to_addr, value_wei, gas)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (hash) DO NOTHING`,
 			t.Hash, t.BlockNumber, t.TxIndex, t.From, t.To, t.ValueWei.String(), t.Gas)
-		if err != nil {
-			return fmt.Errorf("insert tx %s: %w", t.Hash, err)
-		}
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w", err)
+	// send all inserts in ONE round trip; Close() returns the first error, if any
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("insert txs of block %d: %w", b.Number, err)
 	}
 	return nil
 }

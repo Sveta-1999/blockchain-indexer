@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"sync"
 	"time"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/config"
 	"github.com/Sveta-1999/blockchain-indexer/internal/eth"
+	"github.com/Sveta-1999/blockchain-indexer/internal/model"
 	"github.com/Sveta-1999/blockchain-indexer/internal/storage"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -54,43 +56,90 @@ func main() {
 	from, to := latest-100, latest
 
 	start := time.Now()
-	if err := indexRange(ctx, client, repo, signer, from, to); err != nil {
+	if err := indexRange(ctx, client, repo, signer, from, to, cfg.FetchWorkers); err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("indexed blocks %d..%d in %s", from, to, time.Since(start))
 }
 
-// indexRange indexes blocks from..to (both included), one by one.
+type result struct {
+	n   uint64
+	mb  model.Block
+	err error
+}
+
+// indexRange fetches blocks from..to with N workers in parallel and saves them.
 func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
-	signer types.Signer, from, to uint64) error {
-	for n := from; n <= to; n++ {
-		if err := indexBlock(ctx, client, repo, signer, n); err != nil {
-			return fmt.Errorf("block %d: %w", n, err)
+	signer types.Signer, from, to uint64, workers int) error {
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan uint64)
+	results := make(chan result)
+
+	// 1. producer: puts block numbers into jobs
+	go func() {
+		defer close(jobs)
+		for n := from; n <= to; n++ {
+			select {
+			case jobs <- n:
+			case <-ctx.Done():
+				return
+			}
 		}
+	}()
+
+	// 2. workers: take a number, fetch the block, send the result
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := range jobs {
+				mb, err := fetchBlock(ctx, client, signer, n)
+				select {
+				case results <- result{n: n, mb: mb, err: err}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	// 3. when ALL workers are done, close results → the saver's loop ends
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	// 4. saver: this goroutine saves everything that arrives
+	for r := range results {
+		if r.err != nil {
+			return fmt.Errorf("block %d: %w", r.n, r.err)
+		}
+		if err := repo.SaveBlock(ctx, r.mb); err != nil {
+			return fmt.Errorf("block %d: save: %w", r.n, err)
+		}
+		log.Printf("saved block %d (%d txs)", r.mb.Number, r.mb.TxCount)
 	}
 	return nil
 }
 
-// indexBlock fetches ONE block, converts it and saves it.
-func indexBlock(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
-	signer types.Signer, n uint64) error {
+// fetchBlock downloads ONE block and converts it (no saving).
+func fetchBlock(ctx context.Context, client *ethclient.Client, signer types.Signer, n uint64) (model.Block, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	block, err := client.BlockByNumber(ctx, new(big.Int).SetUint64(n))
 	if err != nil {
-		return fmt.Errorf("fetch: %w", err)
+		return model.Block{}, fmt.Errorf("fetch: %w", err)
 	}
 
 	mb, err := eth.ToModelBlock(block, signer)
 	if err != nil {
-		return fmt.Errorf("convert: %w", err)
+		return model.Block{}, fmt.Errorf("convert: %w", err)
 	}
 
-	if err := repo.SaveBlock(ctx, mb); err != nil {
-		return fmt.Errorf("save: %w", err)
-	}
-	log.Printf("saved block %d (%d txs)", mb.Number, mb.TxCount)
-
-	return nil
+	return mb, nil
 }
