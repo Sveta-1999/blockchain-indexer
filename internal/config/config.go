@@ -12,6 +12,7 @@ type Config struct {
 	RPCURL       string
 	DatabaseURL  string
 	FetchWorkers int
+	RPCRPS       int
 }
 
 // Load reads settings from environment variables and checks them.
@@ -29,6 +30,12 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
+
+	rps, err := intFromEnv("RPC_RPS", 20)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	cfg.RPCRPS = rps
 
 	n, err := intFromEnv("FETCH_WORKERS", 4)
 	if err != nil {

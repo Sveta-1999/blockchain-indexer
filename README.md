@@ -72,6 +72,7 @@ Configuration (`.env`):
 - [x] Save blocks and transactions in one DB transaction (idempotent)
 - [x] Checkpoints: restart continues without gaps
 - [x] Concurrent fetcher with a worker pool, checkpoints, graceful shutdown, rate limiting and retries
+- [x] Rate limiting and retries with exponential backoff
 - [ ] REST API: transaction by hash, latest block, wallet history with keyset pagination
 - [ ] Unit and handler tests (`go test -race`)
 

@@ -19,6 +19,7 @@ Machine: MacBook Air, Alchemy free-tier RPC, Postgres 16 in Docker.
 | Sequential (estimated from T8) | ~226 s | 1× | 22.8 s / 101 blocks × 1,000 |
 | Batched inserts, 4 workers | 44.0 s | ~5× | |
 | Batched inserts, 8 workers | failed | – | Alchemy returned 429 (rate limit) |
+| Batched inserts, 8 workers + rate limit 20/s | 51.9 s | ~4.4× | no 429 (limiter), retries ready |
 
 Note: the first batched measurements (3.0 s / 4.6 s / 39.0 s) were taken while `SaveBlock` was missing `tx.Commit`, so nothing was really saved. They were discarded and re-measured after the fix.
 
@@ -32,10 +33,13 @@ Note: the first batched measurements (3.0 s / 4.6 s / 39.0 s) were taken while `
 - When one block failed, the saver returned the error and `cancel()` stopped all goroutines cleanly; already-saved blocks stayed complete.
 - Bug found by the gap check: after the T9 change `SaveBlock` had no `tx.Commit`, so the deferred `Rollback` silently undid every save while the logs said "saved". Lesson: verify in the DB, not in the logs.
 - Checkpoint (T10): it moves only when all earlier blocks are saved, because workers finish out of order. Crash (Ctrl+C) + restart test showed 0 missing blocks over 2,000+ blocks.
-- Two fetchers running at once could move the checkpoint backward → the upsert only updates when the new value is higher (monotonic checkpoint).
 - Ctrl+C stops a program; Ctrl+Z only pauses it (it stays alive in the background: `fg` + Ctrl+C to stop it).
+- Graceful shutdown (T11): `signal.NotifyContext` cancels the pipeline on Ctrl+C/SIGTERM; the saver uses `context.WithoutCancel` + a 5 s timeout to finish in-flight blocks. Stops in under 1 s, 0 gaps after restart. Every RPC call has its own timeout.
+- Rate limiter (`golang.org/x/time/rate`) shared by all workers prevents 429; retry with exponential backoff + jitter handles the rest (T12). A little slower than unlimited, but reliable.
+- First unit tests: `retry.Do` is tested with fake errors (`go test ./internal/retry -v`): retries then succeeds, and gives up after N attempts while keeping the original error (`errors.Is`).
 
 ## Next ideas
-- Graceful shutdown with `signal.NotifyContext` (T11).
-- Rate limiting and retries with backoff for the RPC (T12), then re-test 8 workers.
+- Follow the chain: keep running and stay ~12 blocks behind the newest block (T13).
+- Make the checkpoint monotonic (`WHERE checkpoints.last_block < EXCLUDED.last_block`) so two fetchers can never move it backward.
+- Retry only temporary errors (429, timeouts, 5xx), not permanent ones.
 - Try `CopyFrom` (Postgres COPY) instead of batched inserts and compare.

@@ -14,10 +14,12 @@ import (
 	"github.com/Sveta-1999/blockchain-indexer/internal/config"
 	"github.com/Sveta-1999/blockchain-indexer/internal/eth"
 	"github.com/Sveta-1999/blockchain-indexer/internal/model"
+	"github.com/Sveta-1999/blockchain-indexer/internal/retry"
 	"github.com/Sveta-1999/blockchain-indexer/internal/storage"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/joho/godotenv"
+	"golang.org/x/time/rate"
 )
 
 func main() {
@@ -100,8 +102,11 @@ func main() {
 	}
 	log.Printf("indexing %d..%d", from, to)
 
+	limiter := rate.NewLimiter(rate.Limit(cfg.RPCRPS), cfg.RPCRPS)
+	log.Printf("rate limit: %d RPC calls/s, %d workers", cfg.RPCRPS, cfg.FetchWorkers)
+
 	start := time.Now()
-	if err := indexRange(ctx, client, repo, signer, from, to, cfg.FetchWorkers, checkpointName); err != nil {
+	if err := indexRange(ctx, client, repo, limiter, signer, from, to, cfg.FetchWorkers, checkpointName); err != nil {
 		log.Fatal(err)
 	}
 
@@ -120,7 +125,7 @@ type result struct {
 
 // indexRange fetches blocks from..to with N workers in parallel and saves them.
 func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
-	signer types.Signer, from, to uint64, workers int, checkpointName string) error {
+	limiter *rate.Limiter, signer types.Signer, from, to uint64, workers int, checkpointName string) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -147,7 +152,7 @@ func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Rep
 		go func() {
 			defer wg.Done()
 			for n := range jobs {
-				mb, err := fetchBlock(ctx, client, signer, n)
+				mb, err := fetchBlock(ctx, client, limiter, signer, n)
 				if ctx.Err() != nil {
 					return // shutting down: drop this block, it will be fetched again after restart
 				}
@@ -202,20 +207,32 @@ func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Rep
 
 }
 
-// fetchBlock downloads ONE block and converts it (no saving).
-func fetchBlock(ctx context.Context, client *ethclient.Client, signer types.Signer, n uint64) (model.Block, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+// fetchBlock downloads ONE block (rate-limited, with retries) and converts it.
+func fetchBlock(ctx context.Context, client *ethclient.Client, limiter *rate.Limiter,
+	signer types.Signer, n uint64) (model.Block, error) {
 
-	block, err := client.BlockByNumber(ctx, new(big.Int).SetUint64(n))
+	var block *types.Block
+	err := retry.Do(ctx, 5, 500*time.Millisecond, func() error {
+		if err := limiter.Wait(ctx); err != nil {
+			return err
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		b, err := client.BlockByNumber(callCtx, new(big.Int).SetUint64(n))
+		if err != nil {
+			return fmt.Errorf("fetch block %d: %w", n, err)
+		}
+		block = b
+		return nil
+	})
 	if err != nil {
-		return model.Block{}, fmt.Errorf("fetch: %w", err)
+		return model.Block{}, err
 	}
 
 	mb, err := eth.ToModelBlock(block, signer)
 	if err != nil {
 		return model.Block{}, fmt.Errorf("convert: %w", err)
 	}
-
 	return mb, nil
 }
