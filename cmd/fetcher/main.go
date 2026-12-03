@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/config"
@@ -29,7 +32,21 @@ func main() {
 		log.Fatal(err)
 	}
 
-	ctx := context.Background()
+	// ctx is cancelled on Ctrl+C (SIGINT) or `kill` (SIGTERM, used by Docker/Kubernetes)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	exiting := make(chan struct{})
+	defer close(exiting)
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			log.Println("shutdown requested: finishing in-flight blocks (Ctrl+C again to force quit)")
+			stop()
+		case <-exiting:
+		}
+	}()
 
 	client, err := ethclient.DialContext(ctx, cfg.RPCURL)
 	if err != nil {
@@ -43,13 +60,19 @@ func main() {
 	}
 	defer repo.Close()
 
-	chainID, err := client.ChainID(ctx)
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	chainID, err := client.ChainID(callCtx)
+	cancel()
+
 	if err != nil {
 		log.Fatal("cannot get chain id: ", err)
 	}
 	signer := types.LatestSignerForChainID(chainID)
 
-	latest, err := client.BlockNumber(ctx)
+	callCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+	latest, err := client.BlockNumber(callCtx)
+	cancel()
+
 	if err != nil {
 		log.Fatal("cannot get block number: ", err)
 	}
@@ -80,6 +103,11 @@ func main() {
 	start := time.Now()
 	if err := indexRange(ctx, client, repo, signer, from, to, cfg.FetchWorkers, checkpointName); err != nil {
 		log.Fatal(err)
+	}
+
+	if ctx.Err() != nil {
+		log.Println("stopped cleanly")
+		return
 	}
 	log.Printf("indexed blocks %d..%d in %s", from, to, time.Since(start))
 }
@@ -120,6 +148,9 @@ func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Rep
 			defer wg.Done()
 			for n := range jobs {
 				mb, err := fetchBlock(ctx, client, signer, n)
+				if ctx.Err() != nil {
+					return // shutting down: drop this block, it will be fetched again after restart
+				}
 				select {
 				case results <- result{n: n, mb: mb, err: err}:
 				case <-ctx.Done():
@@ -143,25 +174,32 @@ func indexRange(ctx context.Context, client *ethclient.Client, repo *storage.Rep
 		if r.err != nil {
 			return fmt.Errorf("block %d: %w", r.n, r.err)
 		}
-		if err := repo.SaveBlock(ctx, r.mb); err != nil {
-			return fmt.Errorf("block %d: save: %w", r.n, err)
-		}
-		log.Printf("saved block %d (%d txs)", r.mb.Number, r.mb.TxCount)
 
-		done[r.n] = true
-		advanced := false
-		for done[next] { // move forward while the next block is already saved
-			delete(done, next)
-			next++
-			advanced = true
-		}
-		if advanced {
-			if err := repo.SetCheckpoint(ctx, checkpointName, next-1); err != nil {
-				return err
+		saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+
+		err := repo.SaveBlock(saveCtx, r.mb)
+		if err == nil {
+			log.Printf("saved block %d (%d txs)", r.mb.Number, r.mb.TxCount)
+
+			done[r.n] = true
+			advanced := false
+			for done[next] {
+				delete(done, next)
+				next++
+				advanced = true
 			}
+			if advanced {
+				err = repo.SetCheckpoint(saveCtx, checkpointName, next-1)
+			}
+		}
+		cancelSave()
+
+		if err != nil {
+			return fmt.Errorf("block %d: save: %w", r.n, err)
 		}
 	}
 	return nil
+
 }
 
 // fetchBlock downloads ONE block and converts it (no saving).
