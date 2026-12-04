@@ -39,14 +39,14 @@ func main() {
 	defer stop()
 
 	exiting := make(chan struct{})
-	defer close(exiting)
+	defer close(exiting) // defers run in reverse order: this runs BEFORE stop()
 
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-ctx.Done(): // real Ctrl+C / SIGTERM
 			log.Println("shutdown requested: finishing in-flight blocks (Ctrl+C again to force quit)")
-			stop()
-		case <-exiting:
+			stop() // a 2nd Ctrl+C kills immediately
+		case <-exiting: // main finished normally → exit quietly
 		}
 	}()
 
@@ -65,56 +65,45 @@ func main() {
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	chainID, err := client.ChainID(callCtx)
 	cancel()
-
 	if err != nil {
 		log.Fatal("cannot get chain id: ", err)
 	}
 	signer := types.LatestSignerForChainID(chainID)
 
-	callCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
-	latest, err := client.BlockNumber(callCtx)
-	cancel()
-
-	if err != nil {
-		log.Fatal("cannot get block number: ", err)
-	}
-
-	const checkpointName = "fetcher"
-
-	last, ok, err := repo.GetCheckpoint(ctx, checkpointName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	var from uint64
-	if ok {
-		from = last + 1 // continue after the checkpoint
-	} else {
-		from = latest - 100 // first run: start 100 blocks back
-	}
-	to := latest
-	if to > from+999 {
-		to = from + 999 // at most 1,000 blocks per run (Alchemy rate limit); next run continues
-	}
-	if from > to {
-		log.Println("nothing new to index")
-		return
-	}
-	log.Printf("indexing %d..%d", from, to)
-
 	limiter := rate.NewLimiter(rate.Limit(cfg.RPCRPS), cfg.RPCRPS)
 	log.Printf("rate limit: %d RPC calls/s, %d workers", cfg.RPCRPS, cfg.FetchWorkers)
 
-	start := time.Now()
-	if err := indexRange(ctx, client, repo, limiter, signer, from, to, cfg.FetchWorkers, checkpointName); err != nil {
-		log.Fatal(err)
-	}
+	const (
+		checkpointName = "fetcher"
+		confirmations  = 12              // stay 12 blocks behind the head (reorg safety)
+		maxPerRun      = 1000            // Alchemy-friendly batch size
+		pollInterval   = 6 * time.Second // a new Ethereum block arrives about every 12 s
+	)
 
-	if ctx.Err() != nil {
-		log.Println("stopped cleanly")
-		return
+	for {
+		from, to, ok, err := nextRange(ctx, client, repo, checkpointName, confirmations, maxPerRun)
+		switch {
+		case err != nil:
+			log.Printf("sync check failed: %v", err) // e.g. RPC down: log it, try again later
+		case ok:
+			log.Printf("indexing %d..%d", from, to)
+			start := time.Now()
+			if err := indexRange(ctx, client, repo, limiter, signer, from, to, cfg.FetchWorkers, checkpointName); err != nil {
+				log.Printf("indexing failed: %v", err)
+			} else if ctx.Err() == nil {
+				log.Printf("indexed blocks %d..%d in %s", from, to, time.Since(start).Round(time.Millisecond))
+				continue // maybe more to catch up → check again right away, no sleep
+			}
+		}
+
+		// nothing new (or an error): wait a bit — but wake up immediately on Ctrl+C
+		select {
+		case <-time.After(pollInterval):
+		case <-ctx.Done():
+			log.Println("stopped cleanly")
+			return
+		}
 	}
-	log.Printf("indexed blocks %d..%d in %s", from, to, time.Since(start))
 }
 
 type result struct {
@@ -235,4 +224,32 @@ func fetchBlock(ctx context.Context, client *ethclient.Client, limiter *rate.Lim
 		return model.Block{}, fmt.Errorf("convert: %w", err)
 	}
 	return mb, nil
+}
+
+// nextRange decides which blocks to index now. ok=false means "nothing new yet".
+func nextRange(ctx context.Context, client *ethclient.Client, repo *storage.Repository,
+	checkpointName string, confirmations, maxPerRun uint64) (from, to uint64, ok bool, err error) {
+
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	head, err := client.BlockNumber(callCtx)
+	cancel()
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("get head: %w", err)
+	}
+	target := head - confirmations // newest block we consider final
+
+	last, found, err := repo.GetCheckpoint(ctx, checkpointName)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if found {
+		from = last + 1
+	} else {
+		from = target - 100 // first run ever: start 100 blocks back
+	}
+	if from > target {
+		return 0, 0, false, nil // up to date
+	}
+	to = min(target, from+maxPerRun-1) // at most maxPerRun blocks per round
+	return from, to, true, nil
 }

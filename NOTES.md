@@ -37,6 +37,7 @@ Note: the first batched measurements (3.0 s / 4.6 s / 39.0 s) were taken while `
 - Graceful shutdown (T11): `signal.NotifyContext` cancels the pipeline on Ctrl+C/SIGTERM; the saver uses `context.WithoutCancel` + a 5 s timeout to finish in-flight blocks. Stops in under 1 s, 0 gaps after restart. Every RPC call has its own timeout.
 - Rate limiter (`golang.org/x/time/rate`) shared by all workers prevents 429; retry with exponential backoff + jitter handles the rest (T12). A little slower than unlimited, but reliable.
 - First unit tests: `retry.Do` is tested with fake errors (`go test ./internal/retry -v`): retries then succeeds, and gives up after N attempts while keeping the original error (`errors.Is`).
+- Follow the chain (T13): endless loop, stays 12 blocks behind the head (reorg safety), catches up in 1,000-block rounds without sleeping, then picks up each new block in ~0.3 s. Errors are logged and retried next round instead of crashing.
 
 ## Next ideas
 - Follow the chain: keep running and stay ~12 blocks behind the newest block (T13).
