@@ -140,3 +140,33 @@ func (r *Repository) LatestBlock(ctx context.Context) (model.Block, error) {
 	}
 	return block, nil
 }
+
+// AddressTransactions returns transactions sent from or to addr, newest first,
+// strictly older than the (beforeBlock, beforeIndex) position.
+func (r *Repository) AddressTransactions(ctx context.Context, addr string,
+	beforeBlock uint64, beforeIndex int, limit int) ([]model.Transaction, error) {
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT hash, block_number, tx_index, from_addr, to_addr, value_wei::text, gas
+		FROM transactions
+		WHERE (from_addr = $1 OR to_addr = $1)
+		  AND (block_number, tx_index) < ($2, $3)
+		ORDER BY block_number DESC, tx_index DESC
+		LIMIT $4`, addr, beforeBlock, beforeIndex, limit)
+	if err != nil {
+		return nil, fmt.Errorf("address transactions: %w", err)
+	}
+	defer rows.Close() // always close, or the connection stays busy
+
+	txs := make([]model.Transaction, 0, limit)
+	for rows.Next() { // one iteration per row
+		var t model.Transaction
+		var value string
+		if err := rows.Scan(&t.Hash, &t.BlockNumber, &t.TxIndex, &t.From, &t.To, &value, &t.Gas); err != nil {
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+		t.ValueWei, _ = new(big.Int).SetString(value, 10)
+		txs = append(txs, t)
+	}
+	return txs, rows.Err() // an error that happened while reading rows
+}

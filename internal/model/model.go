@@ -9,6 +9,9 @@ import (
 // ErrNotFound is returned when the requested item doesn't exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrInvalidArgument is returned when the client sent bad input (→ HTTP 400).
+var ErrInvalidArgument = errors.New("invalid argument")
+
 // Block matches the "blocks" table.
 type Block struct {
 	Number       uint64

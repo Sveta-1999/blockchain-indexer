@@ -5,11 +5,18 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/model"
+	"github.com/Sveta-1999/blockchain-indexer/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+type pageResponse struct {
+	Items      []txResponse `json:"items"`
+	NextCursor *string      `json:"next_cursor"` // null when there are no more pages
+}
 
 // Pinger is the only thing the health check needs from storage.
 // Defined HERE, where it's used (consumer side) — *storage.Repository satisfies it automatically.
@@ -20,6 +27,7 @@ type Pinger interface {
 type Service interface {
 	Transaction(ctx context.Context, hash string) (model.Transaction, error)
 	LatestBlock(ctx context.Context) (model.Block, error)
+	AddressHistory(ctx context.Context, addr, cursor string, limit int) (service.Page, error)
 }
 
 type Handler struct {
@@ -42,6 +50,7 @@ func (h *Handler) Routes() *gin.Engine {
 	v1 := r.Group("/v1") // all API routes start with /v1 (versioning)
 	v1.GET("/transactions/:hash", h.getTransaction)
 	v1.GET("/blocks/latest", h.latestBlock)
+	v1.GET("/addresses/:addr/transactions", h.addressTransactions)
 	return r
 }
 
@@ -89,4 +98,35 @@ func (h *Handler) latestBlock(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, toBlockResponse(block))
 
+}
+func (h *Handler) addressTransactions(c *gin.Context) {
+	limit := 0 // 0 = "not given" → the service will use DefaultLimit (20)
+	if s := c.Query("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be a number"})
+			return
+		}
+		limit = n
+	}
+
+	page, err := h.svc.AddressHistory(c.Request.Context(), c.Param("addr"), c.Query("cursor"), limit)
+	if errors.Is(err, model.ErrInvalidArgument) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		log.Printf("address transactions: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+
+	resp := pageResponse{Items: make([]txResponse, 0, len(page.Items))}
+	for _, t := range page.Items {
+		resp.Items = append(resp.Items, toTxResponse(t))
+	}
+	if page.NextCursor != "" {
+		resp.NextCursor = &page.NextCursor
+	}
+	c.JSON(http.StatusOK, resp)
 }
