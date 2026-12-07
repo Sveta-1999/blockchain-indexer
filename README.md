@@ -74,6 +74,7 @@ Configuration (`.env`):
 - [x] Concurrent fetcher with a worker pool, checkpoints, graceful shutdown, rate limiting and retries
 - [x] Rate limiting and retries with exponential backoff
 - [x] Follow the chain (stays 12 blocks behind the head).
+- [x] REST API skeleton (Gin, /healthz, /readyz)
 - [ ] REST API: transaction by hash, latest block, wallet history with keyset pagination
 - [ ] Unit and handler tests (`go test -race`)
 

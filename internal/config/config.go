@@ -13,6 +13,7 @@ type Config struct {
 	DatabaseURL  string
 	FetchWorkers int
 	RPCRPS       int
+	HTTPAddr     string
 }
 
 // Load reads settings from environment variables and checks them.
@@ -42,6 +43,11 @@ func Load() (Config, error) {
 		errs = append(errs, err)
 	}
 	cfg.FetchWorkers = n
+
+	cfg.HTTPAddr = os.Getenv("HTTP_ADDR")
+	if cfg.HTTPAddr == "" {
+		cfg.HTTPAddr = ":8081"
+	}
 
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("invalid config: %w", errors.Join(errs...))

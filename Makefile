@@ -3,6 +3,9 @@
 run-fetcher:
 	go run ./cmd/fetcher
 
+run-api:
+	go run ./cmd/api
+
 build:
 	go build -o bin/fetcher ./cmd/fetcher
 

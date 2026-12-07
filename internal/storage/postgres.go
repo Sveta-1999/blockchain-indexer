@@ -96,3 +96,8 @@ func (r *Repository) SetCheckpoint(ctx context.Context, name string, block uint6
 	}
 	return nil
 }
+
+// Ping checks that the database is reachable.
+func (r *Repository) Ping(ctx context.Context) error {
+	return r.pool.Ping(ctx)
+}
