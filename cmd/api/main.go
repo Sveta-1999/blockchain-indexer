@@ -12,6 +12,7 @@ import (
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/api"
 	"github.com/Sveta-1999/blockchain-indexer/internal/config"
+	"github.com/Sveta-1999/blockchain-indexer/internal/service"
 	"github.com/Sveta-1999/blockchain-indexer/internal/storage"
 	"github.com/joho/godotenv"
 )
@@ -36,10 +37,11 @@ func main() {
 	}
 	defer repo.Close()
 
+	svc := service.New(repo)
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewHandler(repo).Routes(),
-		ReadHeaderTimeout: 5 * time.Second, // protects against very slow clients
+		Handler:           api.NewHandler(repo, svc).Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	// ListenAndServe blocks, so it runs in its own goroutine

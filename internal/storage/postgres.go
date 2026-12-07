@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/model"
 	"github.com/jackc/pgx/v5"
@@ -100,4 +101,42 @@ func (r *Repository) SetCheckpoint(ctx context.Context, name string, block uint6
 // Ping checks that the database is reachable.
 func (r *Repository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
+}
+
+// GetTransaction returns one transaction by its hash.
+func (r *Repository) GetTransaction(ctx context.Context, hash string) (model.Transaction, error) {
+	var t model.Transaction
+	var value string // NUMERIC comes back as text, then we turn it into *big.Int
+
+	err := r.pool.QueryRow(ctx, `
+		SELECT hash, block_number, tx_index, from_addr, to_addr, value_wei::text, gas
+		FROM transactions
+		WHERE hash = $1`, hash).
+		Scan(&t.Hash, &t.BlockNumber, &t.TxIndex, &t.From, &t.To, &value, &t.Gas)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Transaction{}, model.ErrNotFound
+	}
+	if err != nil {
+		return model.Transaction{}, fmt.Errorf("get transaction %s: %w", hash, err)
+	}
+
+	t.ValueWei, _ = new(big.Int).SetString(value, 10) // base 10
+	return t, nil
+}
+
+// LatestBlock returns the block with the highest number.
+func (r *Repository) LatestBlock(ctx context.Context) (model.Block, error) {
+	var block model.Block
+
+	err := r.pool.QueryRow(ctx, `SELECT number, hash, parent_hash, timestamp , tx_count
+		FROM blocks
+		ORDER BY number DESC LIMIT 1`).
+		Scan(&block.Number, &block.Hash, &block.ParentHash, &block.Timestamp, &block.TxCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Block{}, model.ErrNotFound
+	}
+	if err != nil {
+		return model.Block{}, fmt.Errorf("get latest block: %w", err)
+	}
+	return block, nil
 }

@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net/http"
 	"time"
 
+	"github.com/Sveta-1999/blockchain-indexer/internal/model"
 	"github.com/gin-gonic/gin"
 )
 
@@ -14,12 +17,18 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-type Handler struct {
-	db Pinger
+type Service interface {
+	Transaction(ctx context.Context, hash string) (model.Transaction, error)
+	LatestBlock(ctx context.Context) (model.Block, error)
 }
 
-func NewHandler(db Pinger) *Handler {
-	return &Handler{db: db}
+type Handler struct {
+	db  Pinger
+	svc Service
+}
+
+func NewHandler(db Pinger, svc Service) *Handler {
+	return &Handler{db: db, svc: svc}
 }
 
 // Routes builds the HTTP router.
@@ -29,6 +38,10 @@ func (h *Handler) Routes() *gin.Engine {
 
 	r.GET("/healthz", h.healthz)
 	r.GET("/readyz", h.readyz)
+
+	v1 := r.Group("/v1") // all API routes start with /v1 (versioning)
+	v1.GET("/transactions/:hash", h.getTransaction)
+	v1.GET("/blocks/latest", h.latestBlock)
 	return r
 }
 
@@ -47,4 +60,33 @@ func (h *Handler) readyz(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ready"})
+}
+
+func (h *Handler) getTransaction(c *gin.Context) {
+	tx, err := h.svc.Transaction(c.Request.Context(), c.Param("hash"))
+	if errors.Is(err, model.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "transaction not found"})
+		return
+	}
+	if err != nil {
+		log.Printf("get transaction: %v", err)                                   // full details in the log…
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"}) // …never to the client
+		return
+	}
+	c.JSON(http.StatusOK, toTxResponse(tx))
+}
+
+func (h *Handler) latestBlock(c *gin.Context) {
+	block, err := h.svc.LatestBlock(c.Request.Context())
+	if errors.Is(err, model.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "block not found"})
+		return
+	}
+	if err != nil {
+		log.Printf("get latest block: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	c.JSON(http.StatusOK, toBlockResponse(block))
+
 }

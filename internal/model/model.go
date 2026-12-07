@@ -1,9 +1,13 @@
 package model
 
 import (
+	"errors"
 	"math/big"
 	"time"
 )
+
+// ErrNotFound is returned when the requested item doesn't exist.
+var ErrNotFound = errors.New("not found")
 
 // Block matches the "blocks" table.
 type Block struct {
