@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,10 +38,12 @@ func main() {
 	}
 	defer repo.Close()
 
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
 	svc := service.New(repo)
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewHandler(repo, svc).Routes(),
+		Handler:           api.NewHandler(repo, svc, logger).Routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

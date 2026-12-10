@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -12,6 +12,16 @@ import (
 	"github.com/Sveta-1999/blockchain-indexer/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+type Handler struct {
+	db  Pinger
+	svc Service
+	log *slog.Logger
+}
+
+func NewHandler(db Pinger, svc Service, log *slog.Logger) *Handler {
+	return &Handler{db: db, svc: svc, log: log}
+}
 
 type pageResponse struct {
 	Items      []txResponse `json:"items"`
@@ -30,19 +40,13 @@ type Service interface {
 	AddressHistory(ctx context.Context, addr, cursor string, limit int) (service.Page, error)
 }
 
-type Handler struct {
-	db  Pinger
-	svc Service
-}
-
-func NewHandler(db Pinger, svc Service) *Handler {
-	return &Handler{db: db, svc: svc}
-}
-
 // Routes builds the HTTP router.
 func (h *Handler) Routes() *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Logger(), gin.Recovery()) // log every request; turn a panic into a 500 instead of a crash
+	r.Use(RequestID(), Logger(h.log), Recovery(h.log), Timeout(5*time.Second))
+	r.NoRoute(func(c *gin.Context) {
+		writeError(c, http.StatusNotFound, "not_found", "route not found")
+	})
 
 	r.GET("/healthz", h.healthz)
 	r.GET("/readyz", h.readyz)
@@ -73,13 +77,16 @@ func (h *Handler) readyz(c *gin.Context) {
 
 func (h *Handler) getTransaction(c *gin.Context) {
 	tx, err := h.svc.Transaction(c.Request.Context(), c.Param("hash"))
-	if errors.Is(err, model.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "transaction not found"})
+	switch {
+	case errors.Is(err, model.ErrInvalidArgument):
+		writeError(c, http.StatusBadRequest, "invalid_argument", err.Error())
 		return
-	}
-	if err != nil {
-		log.Printf("get transaction: %v", err)                                   // full details in the log…
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"}) // …never to the client
+	case errors.Is(err, model.ErrNotFound):
+		writeError(c, http.StatusNotFound, "not_found", "transaction not found")
+		return
+	case err != nil:
+		h.log.Error("get transaction", "err", err, "request_id", c.GetString(requestIDKey))
+		writeError(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
 	c.JSON(http.StatusOK, toTxResponse(tx))
@@ -87,18 +94,19 @@ func (h *Handler) getTransaction(c *gin.Context) {
 
 func (h *Handler) latestBlock(c *gin.Context) {
 	block, err := h.svc.LatestBlock(c.Request.Context())
-	if errors.Is(err, model.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "block not found"})
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		writeError(c, http.StatusNotFound, "not_found", "block not found")
 		return
-	}
-	if err != nil {
-		log.Printf("get latest block: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+	case err != nil:
+		h.log.Error("latest block", "err", err, "request_id", c.GetString(requestIDKey))
+		writeError(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
 	c.JSON(http.StatusOK, toBlockResponse(block))
 
 }
+
 func (h *Handler) addressTransactions(c *gin.Context) {
 	limit := 0 // 0 = "not given" → the service will use DefaultLimit (20)
 	if s := c.Query("limit"); s != "" {
@@ -111,13 +119,13 @@ func (h *Handler) addressTransactions(c *gin.Context) {
 	}
 
 	page, err := h.svc.AddressHistory(c.Request.Context(), c.Param("addr"), c.Query("cursor"), limit)
-	if errors.Is(err, model.ErrInvalidArgument) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	switch {
+	case errors.Is(err, model.ErrInvalidArgument):
+		writeError(c, http.StatusBadRequest, "invalid_argument", "limit must be a number")
 		return
-	}
-	if err != nil {
-		log.Printf("address transactions: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+	case err != nil:
+		h.log.Error("get transaction", "err", err, "request_id", c.GetString(requestIDKey))
+		writeError(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
 

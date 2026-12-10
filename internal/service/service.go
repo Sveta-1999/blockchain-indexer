@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Sveta-1999/blockchain-indexer/internal/model"
 	"github.com/ethereum/go-ethereum/common"
 )
+
+var hashRe = regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
 
 // Store is what the service needs from storage (defined here, where it's used).
 type Store interface {
@@ -27,8 +30,10 @@ func New(store Store) *Service {
 	return &Service{store: store}
 }
 
-// Transaction finds a transaction by hash. Hashes are stored lowercase, so we normalize the input.
 func (s *Service) Transaction(ctx context.Context, hash string) (model.Transaction, error) {
+	if !hashRe.MatchString(hash) {
+		return model.Transaction{}, fmt.Errorf("%w: hash must be 0x + 64 hex characters", model.ErrInvalidArgument)
+	}
 	return s.store.GetTransaction(ctx, strings.ToLower(hash))
 }
 
