@@ -104,7 +104,6 @@ func (h *Handler) latestBlock(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, toBlockResponse(block))
-
 }
 
 func (h *Handler) addressTransactions(c *gin.Context) {
@@ -112,7 +111,7 @@ func (h *Handler) addressTransactions(c *gin.Context) {
 	if s := c.Query("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be a number"})
+			writeError(c, http.StatusBadRequest, "invalid_argument", "limit must be a number")
 			return
 		}
 		limit = n
@@ -121,10 +120,10 @@ func (h *Handler) addressTransactions(c *gin.Context) {
 	page, err := h.svc.AddressHistory(c.Request.Context(), c.Param("addr"), c.Query("cursor"), limit)
 	switch {
 	case errors.Is(err, model.ErrInvalidArgument):
-		writeError(c, http.StatusBadRequest, "invalid_argument", "limit must be a number")
+		writeError(c, http.StatusBadRequest, "invalid_argument", err.Error()) // the real reason: address or cursor
 		return
 	case err != nil:
-		h.log.Error("get transaction", "err", err, "request_id", c.GetString(requestIDKey))
+		h.log.Error("address transactions", "err", err, "request_id", c.GetString(requestIDKey))
 		writeError(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
