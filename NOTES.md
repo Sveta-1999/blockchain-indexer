@@ -44,3 +44,20 @@ Note: the first batched measurements (3.0 s / 4.6 s / 39.0 s) were taken while `
 - Make the checkpoint monotonic (`WHERE checkpoints.last_block < EXCLUDED.last_block`) so two fetchers can never move it backward.
 - Retry only temporary errors (429, timeouts, 5xx), not permanent ones.
 - Try `CopyFrom` (Postgres COPY) instead of batched inserts and compare.
+## Address history query (T18)
+
+Address with ~24k transactions, table ~1.15M rows, LIMIT 21. Warm cache numbers.
+
+| Version | Plan | Time |
+|---|---|---|
+| No indexes | Parallel Seq Scan | 4,420 ms |
+| Indexes + OR | BitmapOr → 24,321 rows → top-N sort | 93 ms (1,027 ms cold) |
+| Indexes + UNION ALL | 2 × ordered Index Scan → Merge Append | 0.93 ms |
+
+Why: with OR, Postgres combines both indexes in a bitmap, loses the index order,
+and must fetch and sort every matching row. Split into UNION ALL, each branch reads
+its composite index (addr, block_number DESC, tx_index DESC) already in order and
+stops after LIMIT rows. `from_addr <> $1` in the second branch avoids duplicating
+self-transfers.
+
+Lesson: run EXPLAIN ANALYZE twice — the first run is cold (disk), the second is warm (cache).

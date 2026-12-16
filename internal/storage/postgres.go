@@ -141,18 +141,33 @@ func (r *Repository) LatestBlock(ctx context.Context) (model.Block, error) {
 	return block, nil
 }
 
+// addressTxSQL returns an address's transactions, newest first, older than ($2, $3).
+// UNION ALL instead of OR: each branch reads its composite index already sorted
+// and stops after LIMIT rows (93 ms -> 0.9 ms, see NOTES.md).
+// `from_addr <> $1` in the second branch stops self-transfers appearing twice.
+const addressTxSQL = `
+SELECT * FROM (
+  (SELECT hash, block_number, tx_index, from_addr, to_addr, value_wei::text, gas
+   FROM transactions
+   WHERE from_addr = $1 AND (block_number, tx_index) < ($2, $3)
+   ORDER BY block_number DESC, tx_index DESC
+   LIMIT $4)
+  UNION ALL
+  (SELECT hash, block_number, tx_index, from_addr, to_addr, value_wei::text, gas
+   FROM transactions
+   WHERE to_addr = $1 AND from_addr <> $1 AND (block_number, tx_index) < ($2, $3)
+   ORDER BY block_number DESC, tx_index DESC
+   LIMIT $4)
+) t
+ORDER BY block_number DESC, tx_index DESC
+LIMIT $4`
+
 // AddressTransactions returns transactions sent from or to addr, newest first,
 // strictly older than the (beforeBlock, beforeIndex) position.
 func (r *Repository) AddressTransactions(ctx context.Context, addr string,
 	beforeBlock uint64, beforeIndex int, limit int) ([]model.Transaction, error) {
 
-	rows, err := r.pool.Query(ctx, `
-		SELECT hash, block_number, tx_index, from_addr, to_addr, value_wei::text, gas
-		FROM transactions
-		WHERE (from_addr = $1 OR to_addr = $1)
-		  AND (block_number, tx_index) < ($2, $3)
-		ORDER BY block_number DESC, tx_index DESC
-		LIMIT $4`, addr, beforeBlock, beforeIndex, limit)
+	rows, err := r.pool.Query(ctx, addressTxSQL, addr, beforeBlock, beforeIndex, limit)
 	if err != nil {
 		return nil, fmt.Errorf("address transactions: %w", err)
 	}
